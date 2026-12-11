@@ -33,17 +33,27 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			if (imported > 0) {
 				ctx.ui.notify(`Memory: imported ${imported} file(s) from Claude Code.`, "info");
 			}
-			const block = await buildMemoryBlock(ctx);
+			const block = buildMemoryBlock(ctx);
 			if (!block) return;
-			const next = insertMemoryBlock(event.systemPrompt, block);
-			if (
-				process.env[DEBUG_ENV] === "1" ||
-				process.env[DEBUG_ENV] === "true"
-			) {
-				console.log("=== picc-memory: final systemPrompt ===");
-				console.log(next);
-				console.log("=== end ===");
+			const options = event.systemPromptOptions;
+			if (options) {
+				const previousAppend = options.appendSystemPrompt ?? "";
+				options.appendSystemPrompt = previousAppend
+					? `${previousAppend}\n\n${block}`
+					: block;
+				// pi >= 1.0 re-renders the prompt from systemPromptOptions and records a
+				// transcript delta, which is the cleanest insertion point: the `addendum`
+				// section lands after the built-in prompt and before <project_context>.
+				if (renderedPromptIncludes(ctx, block)) {
+					debugLog("final systemPrompt", ctx.getSystemPrompt());
+					return;
+				}
+				// pi 0.81 and older rebuild the prompt from scratch each turn and ignore
+				// option mutations, so revert and splice the text instead.
+				options.appendSystemPrompt = previousAppend;
 			}
+			const next = insertMemoryBlock(event.systemPrompt, block);
+			debugLog("final systemPrompt", next);
 			return { systemPrompt: next };
 		} catch (err) {
 			console.error("[picc-memory] before_agent_start error:", err);
@@ -63,24 +73,42 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		},
 	});
 }
-const PROJECT_CONTEXT_MARKER =
-	"\n\n<project_context>\n\nProject-specific instructions and guidelines:\n\n";
+// Fallback insertion point for pi versions that ignore systemPromptOptions: the
+// <project_context> section pi appends for CLAUDE.md / AGENTS.md. Only the opening
+// tag is matched, because pi changed the blank line after it between releases
+// (1.0.2 and earlier: "<project_context>\n\nProject-specific"; 1.4.0: no blank line).
+const PROJECT_CONTEXT_MARKER = "<project_context>";
 function insertMemoryBlock(basePrompt: string, block: string): string {
 	const idx = basePrompt.indexOf(PROJECT_CONTEXT_MARKER);
 	if (idx === -1) {
 		return `${block}\n\n${basePrompt}`;
 	}
-	const before = basePrompt.slice(0, idx);
-	const marker = basePrompt.slice(idx);
-	return `${before}\n\n${block}\n\n${marker}`;
+	// Back up over the "\n\n" pi emits before the tag so the block starts a new section.
+	let start = idx;
+	while (start > 0 && basePrompt[start - 1] === "\n") start--;
+	const before = basePrompt.slice(0, start);
+	const after = basePrompt.slice(start);
+	return `${before}\n\n${block}${after}`;
 }
-async function buildMemoryBlock(ctx: ExtensionContext): Promise<string | null> {
-	const block = getMemoryPrompt(ctx.cwd,  true);
-	if (!block) return null;
-	if (process.env[DEBUG_ENV] === "1" || process.env[DEBUG_ENV] === "true") {
-		console.log("=== picc-memory: systemPrompt injection ===");
-		console.log(block);
-		console.log("=== end ===");
+function debugLog(label: string, text: string): void {
+	if (process.env[DEBUG_ENV] !== "1" && process.env[DEBUG_ENV] !== "true") return;
+	console.log(`=== picc-memory: ${label} ===`);
+	console.log(text);
+	console.log("=== end ===");
+}
+/**
+ * Whether the prompt pi would send already contains `block`, used to tell a
+ * version that renders `systemPromptOptions` (pi >= 1.0) from one that ignores
+ * mutations (0.81 and older, which needs the text spliced by hand). A probe that
+ * throws is treated as "not rendered" so the caller still injects the block.
+ */
+function renderedPromptIncludes(ctx: ExtensionContext, block: string): boolean {
+	try {
+		return ctx.getSystemPrompt().includes(block);
+	} catch {
+		return false;
 	}
-	return block;
+}
+function buildMemoryBlock(ctx: ExtensionContext): string | null {
+	return getMemoryPrompt(ctx.cwd, true);
 }
