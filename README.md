@@ -19,8 +19,11 @@ Layer ordering, discovery, truncation caps, taxonomy prose, and the `MEMORY.md` 
 
 Loading order matches Claude Code exactly: Managed first (lowest priority —
 the LLM sees them first), then User, then Project (parent → child as the walk
-descends), then Local, then AutoMem. The block is **prepended** to the system
-prompt so it sits before any `AGENTS.md` content.
+descends), then Local, then AutoMem. The block is inserted **after** pi's
+built-in prompt (intro, tools, rules, docs) and **before** the
+`<project_context>` section that carries `CLAUDE.md` / `AGENTS.md`, matching
+Claude Code's order: memory instructions follow "You are …" and precede
+project instructions.
 
 ## Commands
 
@@ -111,7 +114,7 @@ two `*_REMOTE_MEMORY_DIR` env vars are *base* dirs.
 | Hook | Effect |
 |------|--------|
 | `session_start` | Clear the per-cwd path cache; `notify` how many `CLAUDE.md` files were discovered. |
-| `before_agent_start` | `ensureMemoryDirExists`, run the one-time Claude Code auto-import, then prepend the memory block to `systemPrompt`. |
+| `before_agent_start` | `ensureMemoryDirExists`, run the one-time Claude Code auto-import, then insert the memory block into the system prompt's `addendum` section (after pi's built-in prompt, before `<project_context>`). |
 
 ## Differences from Claude Code
 
